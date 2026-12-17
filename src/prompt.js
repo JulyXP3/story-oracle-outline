@@ -215,8 +215,6 @@ export async function buildOutlineSend(userText, ctx, api) {
   if (selectedTemplateId() !== templateId) throw new Error('等待期间大纲模板选择已变化，请重新选择模板后重试');
   const settings = api.context.getSettings();
   const preset = usePreset ? getOutlinePresetState(settings) : null;
-  const presetLabel = document.getElementById('so-outline-preset-status');
-  if (presetLabel) presetLabel.textContent = preset ? outlinePresetStatusText(preset) : '';
   if (preset && ['missing', 'blocked'].includes(preset.kind)) warnings.push(outlinePresetStatusText(preset));
   const parts = [getOutlineDirective(api, templateId)];
 
@@ -295,7 +293,6 @@ export async function buildOutlineSend(userText, ctx, api) {
       return { system: '', messages };
     }
     const message = '内置预设未能读取，本次只用大纲。';
-    if (presetLabel) presetLabel.textContent = message;
     reportContextWarnings([message]);
   } else if (preset?.kind === 'curated') {
     console.log(LOG_PREFIX + '使用补全预设策展快照:', preset.name);

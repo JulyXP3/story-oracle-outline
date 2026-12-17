@@ -1,5 +1,5 @@
 // 模块：大纲「套用普通聊天保存的预设」状态判定
-// 界面与发送共用同一判定，避免显示和实际组装不一致。
+// 发送与界面共用同一判定；界面只在发送遇到异常时弹出警告。
 import { SO_BUILTIN_JB_SENTINEL } from './constants.js';
 
 const WRITE_VARIABLE_MACRO = /\{\{\s*#?\s*(?:set|add|inc|dec|delete|flush)(?:global)?var(?=\s|::|\}\})/i;
@@ -16,10 +16,8 @@ export function getOutlinePresetState(settings = {}) {
   return { kind: 'curated', name, live, items };
 }
 
+// 只在预设被跳过或没有可用预设时调用；正常套用时界面不显示任何文字。
 export function outlinePresetStatusText(state) {
-  const prefix = state.live ? '大纲不执行酒馆实时预设；' : '';
-  if (state.kind === 'builtin') return prefix + '使用普通聊天保存的内置预设。连接跟随普通聊天的主连接。';
-  if (state.kind === 'curated') return prefix + '使用文字副本《' + state.name + '》。连接跟随普通聊天的主连接。';
-  if (state.kind === 'blocked') return prefix + '副本《' + state.name + '》含写变量指令，已跳过整份预设，本次只用大纲。';
-  return prefix + '没有可用的文字副本，本次只用大纲。';
+  if (state.kind === 'blocked') return '《' + state.name + '》里有会改变量的指令，为避免动到主聊天数据，这个预设整份不用，本次只按大纲生成。';
+  return '普通聊天没有保存好的预设可用，本次只按大纲生成。';
 }
