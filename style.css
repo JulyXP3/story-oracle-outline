@@ -51,6 +51,14 @@
   opacity: 1;
 }
 
+/* 大纲栏可收缩并在栏内滚动，展开管理模板时不再把输入区挤出侧窗。 */
+#so-outline-bar {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 50%;
+  overflow-y: auto;
+}
+
 .so-outline-template-selector {
   display: flex;
   flex-direction: column;

@@ -13,6 +13,51 @@ function isStreaming(msgEl) {
     (contentEl && contentEl.classList.contains('so-streaming'))));
 }
 
+// 本体「停下也算一条回复」时可能留下半截正文；只在当前页记住对应消息，动作前多问一次。
+const stoppedMarks = new WeakMap();
+let stopGeneration = 0;
+
+function currentChatId(api) {
+  try {
+    const ctx = api?.context?.getContext?.();
+    return ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? null;
+  } catch (e) { return null; }
+}
+
+function trackStoppedReplies(api) {
+  const events = api?.events;
+  if (!events || typeof events.on !== 'function') return;
+  try {
+    events.on('reply-done', (payload) => {
+      if (!payload || payload.stopped !== true) return;
+      const id = String(payload.id);
+      const message = Array.from(document.querySelectorAll('#so-window .so-msg.so-assistant'))
+        .find((node) => node?.dataset?.cid === id);
+      if (!message) return;
+      const content = message.querySelector('.so-content');
+      const text = content ? (content.dataset.soRaw ?? content.textContent ?? '') : '';
+      stoppedMarks.set(message, { text, chat: currentChatId(api), generation: stopGeneration });
+    });
+    events.on('chat-change', () => { stopGeneration += 1; });
+  } catch (e) {
+    console.warn(LOG_PREFIX + '中途停止标记不可用，动作前将不额外确认。', e);
+  }
+}
+
+function isStoppedReply(api, msgEl, rawText) {
+  const mark = msgEl && stoppedMarks.get(msgEl);
+  if (!mark || mark.generation !== stopGeneration) return false;
+  if (mark.chat !== currentChatId(api)) return false;
+  return String(rawText ?? '') === mark.text;
+}
+
+function confirmIncomplete(api, msgEl, rawText, action) {
+  if (!isStoppedReply(api, msgEl, rawText)) return true;
+  try {
+    return window.confirm('这条回复中途停止过，内容可能不完整。仍要' + action + '吗？');
+  } catch (e) { return false; }
+}
+
 function persistReply(api, msgEl, text, action) {
   try {
     // StoryOracleAPI v1 同步返回 boolean；不能将非布尔值或 Promise 当作成功。
@@ -96,6 +141,7 @@ export function handleTagFix(api) {
     showToast('消息内容为空', 'warning');
     return;
   }
+  if (!confirmIncomplete(api, latestMsg, rawText, '补充标签')) return;
   const fixedText = supplementTags(rawText);
   if (fixedText === null) {
     showToast('无法安全补充标签，请检查模板与消息标签结构', 'warning');
@@ -111,11 +157,13 @@ export function handleTagFix(api) {
 }
 
 export function registerMessageActions(api) {
+  trackStoppedReplies(api);
   api.addMessageAction({
     id: 'outline-inject',
     icon: 'fa-solid fa-file-import',
     title: '注入剧情大纲',
     onClick(msgEl, rawText) {
+      if (!confirmIncomplete(api, msgEl, rawText, '注入剧情大纲')) return;
       injectOutlineToWorldInfo(rawText, msgEl);
     },
   });

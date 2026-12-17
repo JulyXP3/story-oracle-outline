@@ -6,6 +6,7 @@ import { getTemplate, selectedTemplateId } from './templates.js';
 import { initTemplateStorage } from './storage.js';
 import { buildPlotGuideSection, getPlotGuideBookName, loadEnabledPlotGuides, stripPlotGuide } from './plot-guide-context.js';
 import { getOutlineModeState } from './mode-compat.js';
+import { getOutlinePresetState, outlinePresetStatusText } from './preset-status.js';
 import { showToast } from './toast.js';
 
 // 内置破限的正文是本体模块内部的冻结常量（BUILTIN_JB_CORE / BUILTIN_JB_TAIL），不在酒馆
@@ -25,25 +26,6 @@ function getBuiltinJb(api) {
   }
 }
 
-// 自定义补全预设走本体同款「快照逐块、保 role 组装」（与本体 buildPresetMessages 同语义）：
-// 读 settings.curatedPresets[name].items（「重新挑选要保留的块」的冻结结果，顺序即快照顺序）。
-// 快照缺失（选了名但没保存过策展）→ 按本体 presetCurationActive 口径视为未启用，返回 null。
-// 读 settings 公开对象即可，不用 unsafe.eval。
-function getCuratedPresetItems(api) {
-  try {
-    const settings = api.context.getSettings();
-    const presetName = settings && settings.sysPromptPresetName;
-    if (!presetName || presetName === SO_BUILTIN_JB_SENTINEL) return null;
-    const snap = settings.curatedPresets && settings.curatedPresets[presetName];
-    const items = snap && snap.items;
-    if (!Array.isArray(items) || !items.length) return null;
-    return items;
-  } catch (e) {
-    console.warn(LOG_PREFIX + '读取预设策展快照失败:', e);
-    return null;
-  }
-}
-
 // 单块宏替换（本体 subst 同款：失败保留原文）。
 function substBlock(ctx, text) {
   try {
@@ -57,7 +39,20 @@ function substBlock(ctx, text) {
 // 把快照拆成槽前 / 槽后两组消息：文本块保 role 落位（空内容跳过，同本体 pushMsg），
 // marker 块一律跳过（大纲自带卡/世界书/记录，同参谋/世界书模式策略）；首个 chatHistory
 // 为槽位，后续重复槽位同样跳过（只放一次）。
-function splitPresetBlocks(items, ctx) {
+function presetBlockText(ctx, text, input) {
+  const values = [];
+  const raw = String(text ?? '');
+  let tag = '⟦大纲输入⟧';
+  while (raw.includes(tag)) tag += 'x';
+  const marked = raw.replace(/(<<<\|[^|>\n]*\|\s*setLastMessage\s*[:：]\s*)?\{\{\s*lastUserMessage\s*\}\}/gi, (_, command) => {
+    const index = values.push(command ? input : '') - 1;
+    return (command || '') + tag + index + '⟧';
+  });
+  const expanded = substBlock(ctx, marked);
+  return expanded.replaceAll(new RegExp(tag + '(\\d+)⟧', 'g'), (_, index) => values[Number(index)] ?? '');
+}
+
+function splitPresetBlocks(items, ctx, input) {
   const pre = [];
   const post = [];
   let sawHistory = false;
@@ -71,7 +66,7 @@ function splitPresetBlocks(items, ctx) {
       }
       continue;
     }
-    const content = substBlock(ctx, it.content);
+    const content = presetBlockText(ctx, it.content, input);
     if (!content.trim()) continue;
     (slotOpen ? post : pre).push({ role: it.role || 'system', content });
   }
@@ -83,6 +78,21 @@ function splitPresetBlocks(items, ctx) {
 // 只共享探测，不缓存变量值；失败后短暂退避，迟到就绪仍在每次发送时检查。
 let mvuProbe = null;
 let mvuCooldownUntil = 0;
+
+function stringifyMvuForPrompt(stat) {
+  const mark = (image, payload, base64 = false) => {
+    const bytes = !base64 && /^[0-9a-f]+$/i.test(payload) ? Math.floor(payload.length / 2) : Math.floor(payload.replace(/=+$/, '').length * 3 / 4);
+    const kb = bytes / 1024;
+    const size = kb < 1024 ? Math.max(1, Math.round(kb)) + ' KB' : (kb / 1024).toFixed(1) + ' MB';
+    return '⟦' + (image ? '图片' : '编码数据') + '已省略 · 约 ' + size + '⟧';
+  };
+  return JSON.stringify(stat, (_, value) => {
+    if (typeof value !== 'string' || value.length < 256) return value;
+    const text = value.replace(/data:([\w.+-]+\/[\w.+-]+)?((?:;[\w.+-]+(?:=[^;,]*)?)*?);base64,([A-Za-z0-9+/_-]+=*)/gi,
+      (all, mime, params, payload) => payload.length < 256 ? all : mark(/^image\//i.test(mime || ''), payload, true));
+    return text.replace(/[A-Za-z0-9+/_=-]{4096,}/g, payload => mark(false, payload));
+  }, 2);
+}
 
 async function loadMvuStatSection() {
   try {
@@ -108,7 +118,7 @@ async function loadMvuStatSection() {
     const data = Mvu.getMvuData({ type: 'message', message_id: 'latest' });
     // 少数卡把变量摊在 MvuData 顶层而没有 stat_data —— 与本体 diagStatOf 同口径退回整份。
     const stat = (data && data.stat_data) ? data.stat_data : (data ?? null);
-    return stat ? JSON.stringify(stat, null, 2) : '';
+    return stat ? stringifyMvuForPrompt(stat) : '';
   } catch (e) {
     console.warn(LOG_PREFIX + '读取 MVU 变量状态失败（视为无 MVU）:', e);
     return '';
@@ -204,6 +214,10 @@ export async function buildOutlineSend(userText, ctx, api) {
   await initTemplateStorage();
   if (selectedTemplateId() !== templateId) throw new Error('等待期间大纲模板选择已变化，请重新选择模板后重试');
   const settings = api.context.getSettings();
+  const preset = usePreset ? getOutlinePresetState(settings) : null;
+  const presetLabel = document.getElementById('so-outline-preset-status');
+  if (presetLabel) presetLabel.textContent = preset ? outlinePresetStatusText(preset) : '';
+  if (preset && ['missing', 'blocked'].includes(preset.kind)) warnings.push(outlinePresetStatusText(preset));
   const parts = [getOutlineDirective(api, templateId)];
 
   try {
@@ -268,32 +282,24 @@ export async function buildOutlineSend(userText, ctx, api) {
   }
 
   // 「套用补全预设」勾选时走本体同款消息级组装（保 role，顺序跟快照）。
-  if (usePreset) {
-    const presetName = settings && settings.sysPromptPresetName;
-    // 哨兵（内置破限）：消息级包裹 [core, 大纲正文, ...对话, tail]，与本体 wrapBuiltinJb 同形。
-    if (presetName === SO_BUILTIN_JB_SENTINEL) {
-      const jb = getBuiltinJb(api);
-      if (jb) {
-        console.log(LOG_PREFIX + '使用本体内置破限（哨兵命中，unsafe.eval 只读提取）');
-        const messages = [
-          { role: 'system', content: substBlock(ctx, jb.systemPrompt) },
-          { role: 'system', content: system },
-          ...conversation,
-        ];
-        const tail = substBlock(ctx, jb.tail);
-        if (tail.trim()) messages.push({ role: 'system', content: tail });
-        return { system: '', messages };
-      }
-      // kill switch 关 / 常量读失败 → 回落纯路径（getBuiltinJb 内已告警）。
-    } else if (presetName) {
-      const items = getCuratedPresetItems(api);
-      if (items) {
-        console.log(LOG_PREFIX + '使用补全预设策展快照:', presetName);
-        return { system: '', messages: assembleCuratedOutline(items, system, conversation, ctx) };
-      }
-      // 有名无快照 = 没保存过策展 → 按本体口径忽略预设（presetCurationActive 为假）。
-      console.log(LOG_PREFIX + '补全预设无策展快照，按本体口径忽略预设走纯提示词路径:', presetName);
+  if (preset?.kind === 'builtin') {
+    const jb = getBuiltinJb(api);
+    if (jb) {
+      const messages = [
+        { role: 'system', content: substBlock(ctx, jb.systemPrompt) },
+        { role: 'system', content: system },
+        ...conversation,
+      ];
+      const tail = substBlock(ctx, jb.tail);
+      if (tail.trim()) messages.push({ role: 'system', content: tail });
+      return { system: '', messages };
     }
+    const message = '内置预设未能读取，本次只用大纲。';
+    if (presetLabel) presetLabel.textContent = message;
+    reportContextWarnings([message]);
+  } else if (preset?.kind === 'curated') {
+    console.log(LOG_PREFIX + '使用补全预设策展快照:', preset.name);
+    return { system: '', messages: assembleCuratedOutline(preset.items, system, conversation, ctx, input) };
   }
 
   return { system, messages: conversation };
@@ -301,8 +307,8 @@ export async function buildOutlineSend(userText, ctx, api) {
 
 // 大纲正文在 chatHistory 槽位落位（同本体 placeAdv/placeLore 骨架）：槽前块 → 大纲正文 →
 // 本轮对话 → 槽后块；快照无槽位则全部预设块在前、大纲正文与对话缀后。
-function assembleCuratedOutline(items, directive, convo, ctx) {
-  const { pre, post, sawHistory } = splitPresetBlocks(items, ctx);
+function assembleCuratedOutline(items, directive, convo, ctx, input) {
+  const { pre, post, sawHistory } = splitPresetBlocks(items, ctx, input);
   const dirMsgs = directive.trim() ? [{ role: 'system', content: directive }] : [];
   // 大纲版身份头：立在全部预设块之前（仿本体 OFFSTAGE_PRESET_HEADERS），仅策展路径生效。
   const head = [{ role: 'system', content: OUTLINE_PRESET_IDENTITY_HEADER }];

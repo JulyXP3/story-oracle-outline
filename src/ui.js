@@ -6,10 +6,31 @@ import { getTemplateStorageStatus } from './storage.js';
 import { handleTagFix } from './message-actions.js';
 import { LOG_PREFIX, OUTLINE_INCLUDE_ALL_CHAT_KEY, OUTLINE_INCLUDE_PLOT_GUIDES_KEY } from './constants.js';
 import { notifyOutlineHistoryChanged } from './mode-compat.js';
+import { getOutlinePresetState, outlinePresetStatusText } from './preset-status.js';
 import { showToast } from './toast.js';
 
 const formStates = new WeakMap();
 let templatesChangedBound = false;
+let presetStatusBound = false;
+
+function refreshPresetStatus(root = document) {
+  const checkbox = root.querySelector('#so-outline-use-preset');
+  const label = root.querySelector('#so-outline-preset-status');
+  if (!label) return;
+  if (!checkbox?.checked) {
+    if (label.textContent) label.textContent = '';
+    return;
+  }
+  let settings = null;
+  try {
+    settings = window?.StoryOracleAPI?.context?.getSettings?.() || null;
+  } catch (e) {
+    console.warn(LOG_PREFIX + '读取预设设置失败，按无副本处理。', e);
+  }
+  const state = settings ? getOutlinePresetState(settings) : { kind: 'missing' };
+  const text = outlinePresetStatusText(state);
+  if (label.textContent !== text) label.textContent = text;
+}
 
 function addOption(select, id, name, disabled = false) {
   const option = document.createElement('option');
@@ -254,6 +275,7 @@ function refreshBar(root = document) {
   if (manage) manage.disabled = !status.ready || status.busy;
   const form = root.querySelector('#so-outline-template-form');
   if (form) refreshForm(form);
+  refreshPresetStatus(root);
 }
 
 export function refreshOutlineBarTemplates() { refreshBar(); }
@@ -274,9 +296,9 @@ export function buildOutlineBar(barEl, api) {
     '<div class="so-outline-context-options">' +
     '<div class="so-outline-context-option"><label class="so-checkbox-field"><input type="checkbox" id="so-outline-include-all-chat"><span>附带大纲对话历史</span></label></div>' +
     '<div class="so-outline-context-option"><label class="so-checkbox-field"><input type="checkbox" id="so-outline-include-plot-guides"><span>附带已启用的世界书大纲</span></label></div>' +
-    '<div class="so-outline-context-option"><label class="so-checkbox-field"><input type="checkbox" id="so-outline-use-preset"><span>套用补全预设(跟参谋模式同理)</span></label></div></div>' +
+    '<div class="so-outline-context-option"><label class="so-checkbox-field"><input type="checkbox" id="so-outline-use-preset"><span>套用普通聊天保存的预设</span></label></div></div>' +
     '<button type="button" class="so-outline-mini-btn" id="so-outline-fix-tags" title="为AI回复补充或修正标签"><i class="fa-solid fa-tags"></i> 标签补充(仅限最新一楼)</button>' +
-    '</div></div>';
+    '</div><div id="so-outline-preset-status" class="so-outline-preset-status" role="status"></div></div>';
   const form = barEl.querySelector('#so-outline-template-form');
   barEl.querySelector('#so-outline-template-manage').addEventListener('click', async () => {
     if (form.style.display === 'flex') {
@@ -303,5 +325,15 @@ export function buildOutlineBar(barEl, api) {
     });
   }
   barEl.querySelector('#so-outline-fix-tags').addEventListener('click', () => handleTagFix(api));
+  barEl.querySelector('#so-outline-use-preset').addEventListener('change', () => refreshPresetStatus(barEl));
+  if (!presetStatusBound) {
+    presetStatusBound = true;
+    document.addEventListener('click', (event) => {
+      const target = event?.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (!target.closest('#so-settings-btn, #so-close-btn, #so-normalchat-btn, #so-outline-btn')) return;
+      try { refreshPresetStatus(document); } catch (e) { /* 预设备注只是提示，不影响模式与发送 */ }
+    }, true);
+  }
   refreshBar(barEl);
 }
