@@ -11,13 +11,13 @@ export function getOutlinePresetState(settings = {}) {
   const items = settings?.curatedPresets?.[name]?.items;
   if (!Array.isArray(items) || !items.length) return { kind: 'missing', name, live };
   if (items.some(it => it && it.kind !== 'marker' && WRITE_VARIABLE_MACRO.test(String(it.content || '')))) {
-    return { kind: 'blocked', name, live };
+    return { kind: 'needs-isolation', name, live, items };
   }
   return { kind: 'curated', name, live, items };
 }
 
 // 只在预设被跳过或没有可用预设时调用；正常套用时界面不显示任何文字。
 export function outlinePresetStatusText(state) {
-  if (state.kind === 'blocked') return '《' + state.name + '》里有会改变量的指令，为避免动到主聊天数据，这个预设整份不用，本次只按大纲生成。';
+  if (state.kind === 'needs-isolation') return '《' + state.name + '》含写变量指令，本次无法安全隔离，已跳过该预设并继续生成大纲。';
   return '普通聊天没有保存好的预设可用，本次只按大纲生成。';
 }

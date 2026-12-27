@@ -7,6 +7,7 @@ import { initTemplateStorage } from './storage.js';
 import { buildPlotGuideSection, getPlotGuideBookName, loadEnabledPlotGuides, stripPlotGuide } from './plot-guide-context.js';
 import { getOutlineModeState } from './mode-compat.js';
 import { getOutlinePresetState, outlinePresetStatusText } from './preset-status.js';
+import { assembleIsolatedPreset } from './preset-var-compat.js';
 import { showToast } from './toast.js';
 
 // 内置破限的正文是本体模块内部的冻结常量（BUILTIN_JB_CORE / BUILTIN_JB_TAIL），不在酒馆
@@ -215,7 +216,7 @@ export async function buildOutlineSend(userText, ctx, api) {
   if (selectedTemplateId() !== templateId) throw new Error('等待期间大纲模板选择已变化，请重新选择模板后重试');
   const settings = api.context.getSettings();
   const preset = usePreset ? getOutlinePresetState(settings) : null;
-  if (preset && ['missing', 'blocked'].includes(preset.kind)) warnings.push(outlinePresetStatusText(preset));
+  if (preset?.kind === 'missing') warnings.push(outlinePresetStatusText(preset));
   const parts = [getOutlineDirective(api, templateId)];
 
   try {
@@ -294,6 +295,13 @@ export async function buildOutlineSend(userText, ctx, api) {
     }
     const message = '内置预设未能读取，本次只用大纲。';
     reportContextWarnings([message]);
+  } else if (preset?.kind === 'needs-isolation') {
+    if (isCurrent()) {
+      const inner = [...(system.trim() ? [{ role: 'system', content: system }] : []), ...conversation];
+      const messages = assembleIsolatedPreset(api, preset, inner);
+      if (messages) return { system: '', messages: [{ role: 'system', content: OUTLINE_PRESET_IDENTITY_HEADER }, ...messages] };
+    }
+    reportContextWarnings([outlinePresetStatusText(preset)]);
   } else if (preset?.kind === 'curated') {
     console.log(LOG_PREFIX + '使用补全预设策展快照:', preset.name);
     return { system: '', messages: assembleCuratedOutline(preset.items, system, conversation, ctx, input) };
